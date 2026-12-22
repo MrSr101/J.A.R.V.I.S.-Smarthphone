@@ -6,7 +6,7 @@ Mostra o painel da Jarvis com o **microfone autorizado** e aceita o certificado 
 
 ## Instalar
 1. No telemóvel, abra este link: **[Descarregar Jarvis.apk](https://github.com/MrSr101/j.a.r.v.i.s.-smarthphone/raw/main/Jarvis.apk)**
-   (versão 1.1; instala-se por cima da anterior).
+   (versão 1.2; instala-se por cima da anterior).
 2. O Android pergunta se deixa instalar apps desta origem: **Definições › Permitir desta origem**.
 3. Abrir a app **Jarvis** › **Permitir** o microfone.
 

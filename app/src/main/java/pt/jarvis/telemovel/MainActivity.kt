@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -285,6 +286,45 @@ class MainActivity : Activity() {
         setContentView(raiz)
         margens(raiz)
         w.loadUrl(abrir)
+        verAtualizacao(raiz, base)
+    }
+
+    // ── v1.2: aviso de nova versão (o PC diz qual é a última; o Android pede para instalar) ──
+    private fun minhaVersao(): Long = try {
+        val pi = packageManager.getPackageInfo(packageName, 0)
+        if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+    } catch (e: Exception) { 0L }
+
+    private fun verAtualizacao(raiz: FrameLayout, base: String) {
+        val host = Uri.parse(base).host ?: return
+        Thread {
+            val nova = try {
+                val c = java.net.URL("http://$host:8000/app/versao").openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 4000
+                c.readTimeout = 4000
+                val t = c.inputStream.bufferedReader().use { it.readText() }
+                c.disconnect()
+                Regex("\"versionCode\"\\s*:\\s*(\\d+)").find(t)?.groupValues?.get(1)?.toLong() ?: 0L
+            } catch (e: Exception) { 0L }
+            if (nova > minhaVersao()) ui.post {
+                val aviso = TextView(this).apply {
+                    text = "⬆  Há uma versão nova da app — toque aqui para atualizar"
+                    textSize = 14f
+                    setTextColor(Color.parseColor("#07101C"))
+                    setBackgroundColor(Color.parseColor("#3FD0FF"))
+                    gravity = Gravity.CENTER
+                    setPadding(24, 22, 24, 22)
+                    setOnClickListener {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://$host:8000/app")))
+                        } catch (e: Exception) { }
+                        (parent as? ViewGroup)?.removeView(this)
+                    }
+                }
+                raiz.addView(aviso, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+            }
+        }.start()
     }
 
     private fun abrirMenu(ancora: View, base: String) {
