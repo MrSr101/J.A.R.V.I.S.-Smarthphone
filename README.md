@@ -5,7 +5,8 @@ Mostra o painel da Jarvis com o **microfone autorizado** e aceita o certificado 
 **só em endereços da rede de casa** (192.168.x.x, 10.x.x.x…).
 
 ## Instalar
-1. Separador **Releases** (à direita) › última versão › **Jarvis.apk** (abrir no telemóvel).
+1. No telemóvel, abra este link: **[Descarregar Jarvis.apk](https://github.com/MrSr101/j.a.r.v.i.s.-smarthphone/raw/main/Jarvis.apk)**
+   (versão 1.1; instala-se por cima da anterior).
 2. O Android pergunta se deixa instalar apps desta origem: **Definições › Permitir desta origem**.
 3. Abrir a app **Jarvis** › **Permitir** o microfone.
 
@@ -18,8 +19,8 @@ Se não ligar: na pasta da Jarvis, duplo clique em `telemovel_firewall.bat` (abr
 confirme que a rede Wi-Fi do Windows está como **Privada**.
 
 ## Construir
-O APK de cada versão é publicado em Releases sempre com a mesma assinatura (para o Android aceitar a
-atualização por cima). O GitHub Actions só verifica que o código compila.
+O `Jarvis.apk` na raiz é sempre assinado com a mesma chave (para o Android aceitar a atualização por
+cima). O GitHub Actions só verifica que o código compila.
 
 ## Também pelo PC
 Com a Jarvis aberta, no Chrome do telemóvel: `IP-DO-PC:8000/app` descarrega a app.

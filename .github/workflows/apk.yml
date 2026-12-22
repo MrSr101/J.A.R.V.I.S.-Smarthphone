@@ -1,7 +1,7 @@
 name: Verificar se compila
 
-# O APK oficial (sempre com a mesma assinatura, para o telemóvel aceitar atualizações)
-# é publicado à mão na página Releases. Isto só confirma que o código compila.
+# O APK oficial (Jarvis.apk na raiz, sempre com a mesma assinatura, para o telemóvel aceitar atualizações)
+# é posto à mão no repositório. Isto só confirma que o código compila.
 on:
   push:
     branches: [main]

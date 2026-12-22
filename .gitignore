@@ -2,5 +2,5 @@
 build/
 app/build/
 local.properties
-*.apk
+app/**/*.apk
 .idea/
