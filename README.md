@@ -6,7 +6,7 @@ Mostra o painel da Jarvis com o **microfone autorizado** e aceita o certificado 
 
 ## Instalar
 1. No telemóvel, abra este link: **[Descarregar Jarvis.apk](https://github.com/MrSr101/j.a.r.v.i.s.-smarthphone/raw/main/Jarvis.apk)**
-   (versão 1.4; instala-se por cima da anterior).
+   (versão 1.5; instala-se por cima da anterior).
 2. O Android pergunta se deixa instalar apps desta origem: **Definições › Permitir desta origem**.
 3. Abrir a app **Jarvis** › **Permitir** o microfone.
 
@@ -24,3 +24,8 @@ cima). O GitHub Actions só verifica que o código compila.
 
 ## Também pelo PC
 Com a Jarvis aberta, no Chrome do telemóvel: `IP-DO-PC:8000/app` descarrega a app.
+
+## Fora de casa (dados móveis)
+1. Instale o **Tailscale** no PC (tailscale.com/download) e no telemóvel (Play Store), com a mesma conta.
+2. Abra a app da Jarvis uma vez em casa (ela aprende os dois endereços do PC).
+3. Fora de casa, com o Tailscale ligado no telemóvel, a app usa sozinha o endereço do Tailscale.

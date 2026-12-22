@@ -21,6 +21,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -57,6 +58,43 @@ class MainActivity : Activity() {
     private var estado: TextView? = null
     private var tentativas = 0
     private var avisoCarregar: TextView? = null
+    @Volatile private var paginaDaJarvis = false
+
+    /** v1.5: o aparelho emparelhado fica guardado na APP (não só no site), para entrar sozinho
+     *  por qualquer endereço do PC: o de casa ou o do Tailscale (fora de casa). */
+    inner class Ponte {
+        @JavascriptInterface
+        fun guardarDispositivo(t: String) {
+            if (paginaDaJarvis && t.length in 20..200) prefs.edit().putString("dispositivo", t).apply()
+        }
+        @JavascriptInterface
+        fun dispositivo(): String = if (paginaDaJarvis) prefs.getString("dispositivo", "") ?: "" else ""
+    }
+
+    /** Endereços do PC por ordem: o que funcionou da última vez, depois os outros que o PC disse. */
+    private fun bases(principal: String): List<String> {
+        val u = Uri.parse(principal)
+        val porta = if (u.port > 0) u.port else 8001
+        val hosts = mutableListOf(u.host ?: "")
+        (prefs.getString("enderecos", "") ?: "").split(",").map { it.trim() }
+            .filter { it.isNotEmpty() && privado(it) && it !in hosts }.forEach { hosts.add(it) }
+        return hosts.filter { it.isNotEmpty() }.map { "${u.scheme ?: "https"}://$it:$porta" }
+    }
+
+    private fun aprenderEnderecos(base: String) {
+        val host = Uri.parse(base).host ?: return
+        Thread {
+            try {
+                val c = java.net.URL("http://$host:8000/app/enderecos").openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 4000; c.readTimeout = 4000
+                val t = c.inputStream.bufferedReader().use { it.readText() }
+                c.disconnect()
+                val ips = Regex("\"(\\d+\\.\\d+\\.\\d+\\.\\d+)\"").findAll(t).map { it.groupValues[1] }
+                    .filter { privado(it) }.toList()
+                if (ips.isNotEmpty()) prefs.edit().putString("enderecos", ips.joinToString(",")).apply()
+            } catch (_: Exception) { }
+        }.start()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -238,10 +276,12 @@ class MainActivity : Activity() {
         val c = cm.getNetworkCapabilities(cm.activeNetwork)
             ?: return "O telemóvel não tem rede. Ligue o Wi-Fi de casa."
         val wifi = c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        val temTailscale = (prefs.getString("enderecos", "") ?: "").contains("100.")
         if (c.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
-            return "Há uma VPN ligada no telemóvel: ela desvia a ligação e o PC não é encontrado. Desligue a VPN."
+            return if (temTailscale) "Está ligado por VPN (Tailscale). Confirme que o Tailscale também está ligado no PC e que a Jarvis está aberta."
+                   else "Há uma VPN ligada no telemóvel que não é o Tailscale: desligue-a. Para usar fora de casa, use o Tailscale no telemóvel e no PC (mesma conta)."
         if (!wifi)
-            return "O telemóvel está em dados móveis, não no Wi-Fi. Ligue o Wi-Fi de casa (o mesmo do PC)."
+            return "Está em dados móveis. Em casa: ligue o Wi-Fi. Fora de casa: ligue o Tailscale no telemóvel e no PC (mesma conta)."
         return "O PC não responde. A Jarvis está aberta no PC? O PC e o telemóvel estão no mesmo Wi-Fi?"
     }
 
@@ -260,6 +300,9 @@ class MainActivity : Activity() {
             allowFileAccess = false
             textZoom = 100          // v1.3: letra grande do Android não corta os botões
         }
+        w.addJavascriptInterface(Ponte(), "JarvisApp")
+        val lista = bases(base)
+        var indice = 0
         w.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 ui.post {
@@ -277,12 +320,29 @@ class MainActivity : Activity() {
                 if (privado(Uri.parse(error.url).host)) handler.proceed() else handler.cancel()
             }
 
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                paginaDaJarvis = url != null && url.startsWith("http") && privado(Uri.parse(url).host)
+            }
+
             override fun onPageFinished(view: WebView, url: String?) {
-                if (url != null && url.startsWith("http")) avisoCarregar?.visibility = View.GONE
+                if (url != null && url.startsWith("http")) {
+                    avisoCarregar?.visibility = View.GONE
+                    paginaDaJarvis = privado(Uri.parse(url).host)
+                    val atual = lista.getOrNull(indice)
+                    if (atual != null && indice > 0) prefs.edit().putString("url", atual).apply()
+                    if (atual != null) aprenderEnderecos(atual)
+                }
             }
 
             override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
                 if (!req.isForMainFrame) return
+                if (indice + 1 < lista.size) {           // v1.5: tenta o outro endereço do PC (ex.: Tailscale)
+                    indice++
+                    avisoCarregar?.text = "A tentar pelo outro caminho (${Uri.parse(lista[indice]).host})…"
+                    view.loadUrl(lista[indice])
+                    return
+                }
+                indice = 0
                 avisoCarregar?.visibility = View.GONE
                 tentativas++
                 val html = "<html><body style='background:#07101C;color:#DDE3ED;font-family:sans-serif;" +
@@ -290,7 +350,7 @@ class MainActivity : Activity() {
                     "<p>" + motivoRede() + "</p><p style='color:#5E6A7E'>" +
                     "A tentar outra vez… ($tentativas)</p></body></html>"
                 view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
-                ui.postDelayed({ if (web === view) view.loadUrl(base) }, 5000)
+                ui.postDelayed({ if (web === view) view.loadUrl(lista.getOrElse(0) { base }) }, 5000)
             }
         }
         raiz.addView(w, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -319,7 +379,22 @@ class MainActivity : Activity() {
         })
         setContentView(raiz)
         margens(raiz)
-        w.loadUrl(abrir)
+        if (abrir != base) w.loadUrl(abrir)                // QR acabado de ler: entra já
+        else Thread {                                       // v1.5: escolhe o caminho que responde já
+            var achado = -1
+            for ((i, b) in lista.withIndex()) {
+                val u = Uri.parse(b)
+                try {
+                    Socket().use { so -> so.connect(InetSocketAddress(u.host, if (u.port > 0) u.port else 8001), 1800) }
+                    achado = i; break
+                } catch (_: Exception) { }
+            }
+            ui.post {
+                if (web !== w) return@post
+                indice = if (achado >= 0) achado else 0
+                w.loadUrl(lista.getOrElse(indice) { base })
+            }
+        }.start()
         verAtualizacao(raiz, base)
     }
 
