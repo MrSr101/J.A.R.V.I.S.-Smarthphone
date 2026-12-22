@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -55,6 +56,7 @@ class MainActivity : Activity() {
     private var pedidoMicro: PermissionRequest? = null
     private var estado: TextView? = null
     private var tentativas = 0
+    private var avisoCarregar: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -230,6 +232,19 @@ class MainActivity : Activity() {
             (p[0] == 172 && p[1] in 16..31) || (p[0] == 100 && p[1] in 64..127)
     }
 
+    /** v1.4: porque é que não chega ao PC? (dados móveis / VPN / PC fechado) */
+    private fun motivoRede(): String {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return ""
+        val c = cm.getNetworkCapabilities(cm.activeNetwork)
+            ?: return "O telemóvel não tem rede. Ligue o Wi-Fi de casa."
+        val wifi = c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        if (c.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+            return "Há uma VPN ligada no telemóvel: ela desvia a ligação e o PC não é encontrado. Desligue a VPN."
+        if (!wifi)
+            return "O telemóvel está em dados móveis, não no Wi-Fi. Ligue o Wi-Fi de casa (o mesmo do PC)."
+        return "O PC não responde. A Jarvis está aberta no PC? O PC e o telemóvel estão no mesmo Wi-Fi?"
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun mostrarJarvis(abrir: String, base: String) {
         tentativas = 0
@@ -262,18 +277,36 @@ class MainActivity : Activity() {
                 if (privado(Uri.parse(error.url).host)) handler.proceed() else handler.cancel()
             }
 
+            override fun onPageFinished(view: WebView, url: String?) {
+                if (url != null && url.startsWith("http")) avisoCarregar?.visibility = View.GONE
+            }
+
             override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
                 if (!req.isForMainFrame) return
+                avisoCarregar?.visibility = View.GONE
                 tentativas++
                 val html = "<html><body style='background:#07101C;color:#DDE3ED;font-family:sans-serif;" +
                     "text-align:center;padding-top:30%'><h2 style='color:#3FD0FF'>A Jarvis não responde</h2>" +
-                    "<p>Ela está aberta no PC? Mesma rede Wi-Fi?</p><p style='color:#5E6A7E'>" +
+                    "<p>" + motivoRede() + "</p><p style='color:#5E6A7E'>" +
                     "A tentar outra vez… ($tentativas)</p></body></html>"
                 view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                 ui.postDelayed({ if (web === view) view.loadUrl(base) }, 5000)
             }
         }
         raiz.addView(w, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val aviso = TextView(this).apply {
+            text = "A ligar à Jarvis no PC…"
+            textSize = 16f
+            setTextColor(Color.parseColor("#DDE3ED"))
+            gravity = Gravity.CENTER
+            setPadding(60, 0, 60, 0)
+        }
+        raiz.addView(aviso, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        avisoCarregar = aviso
+        ui.postDelayed({
+            if (avisoCarregar === aviso && aviso.visibility == View.VISIBLE)
+                aviso.text = "Não consigo chegar ao PC.\n\n" + motivoRede() + "\n\nContinuo a tentar…"
+        }, 9000)
         val menu = Button(this).apply {
             text = "⋮"
             textSize = 18f
