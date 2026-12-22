@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.http.SslError
@@ -166,11 +167,12 @@ class MainActivity : Activity() {
             "1. O telemóvel e o PC na MESMA rede Wi-Fi.\n" +
             "2. No PC: menu (F1) › TELEMÓVEL › ABRIR CONTROLO REMOTO (QR).\n" +
             "3. Aqui: toque em LER O CÓDIGO QR e aponte para o ecrã do PC.\n" +
-            "Depois disso a app volta a ligar-se sozinha.", 14f, Color.parseColor("#8A96A8")))
+            "Depois disso a app volta a ligar-se sozinha.\n" +
+            "Fora de casa: Tailscale no PC e no telemóvel, com a mesma conta.", 14f, Color.parseColor("#8A96A8")))
         col.addView(botao("📷  Ler o código QR do PC") { lerQr() })
         col.addView(botao("🔎  Procurar a Jarvis na rede") { procurar() })
         val campo = EditText(this).apply {
-            hint = "ou escreva o endereço (ex.: 192.168.1.50)"
+            hint = "ou escreva o endereço (192.168… ou 100…)"
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#5E6A7E"))
             setSingleLine()
@@ -220,31 +222,35 @@ class MainActivity : Activity() {
         prefs.edit().putString("url", base).putString("ultimo_ip", host).apply()
     }
 
-    /** Procura na rede Wi-Fi um PC com a porta da Jarvis (8001) aberta. */
+    /** Procura um PC com a porta da Jarvis (8001) aberta: primeiro nos endereços que já conhece
+     *  (casa e Tailscale), depois em toda a rede Wi-Fi. */
     private fun procurar() {
+        val conhecidos = ((prefs.getString("enderecos", "") ?: "").split(",") + (prefs.getString("ultimo_ip", "") ?: ""))
+            .map { it.trim() }.filter { it.isNotEmpty() && privado(it) }.distinct()
         val meu = ipLocal()
-        if (meu == null) { dizer("Não estou ligado a uma rede Wi-Fi."); return }
-        val prefixo = meu.substringBeforeLast(".")
-        dizer("A procurar em $prefixo.* …")
+        val rede = meu?.substringBeforeLast(".")?.let { p -> (1..254).map { "$p.$it" } } ?: emptyList()
+        val alvos = (conhecidos + rede).distinct()
+        if (alvos.isEmpty()) { dizer("Não estou ligado a uma rede Wi-Fi.\n\n" + ajudaTailscale()); return }
+        dizer("A procurar" + (if (meu != null) " em ${meu.substringBeforeLast(".")}.*" else "") + " …")
         val achados = mutableListOf<String>()
-        val faltam = AtomicInteger(254)
+        val faltam = AtomicInteger(alvos.size)
         val pool = Executors.newFixedThreadPool(48)
-        for (i in 1..254) {
-            val ip = "$prefixo.$i"
+        for (ip in alvos) {
             pool.execute {
                 try {
-                    Socket().use { s -> s.connect(InetSocketAddress(ip, 8001), 450) }
+                    Socket().use { s -> s.connect(InetSocketAddress(ip, 8001), if (ip in conhecidos) 2500 else 600) }
                     synchronized(achados) { achados.add(ip) }
                 } catch (_: Exception) {
                 }
                 if (faltam.decrementAndGet() == 0) {
                     pool.shutdown()
                     ui.post {
-                        when (achados.size) {
-                            0 -> dizer("Não encontrei a Jarvis. Ela está aberta no PC? A firewall do PC deixa " +
-                                "(telemovel_firewall.bat)? Pode também ler o QR.")
-                            1 -> { guardar("https://${achados[0]}:8001", achados[0]); mostrarJarvis(
-                                "https://${achados[0]}:8001", "https://${achados[0]}:8001") }
+                        val certo = conhecidos.firstOrNull { it in achados } ?: achados.singleOrNull()
+                        when {
+                            certo != null -> { guardar("https://$certo:8001", certo); mostrarJarvis(
+                                "https://$certo:8001", "https://$certo:8001") }
+                            achados.isEmpty() -> dizer("Não encontrei a Jarvis. Ela está aberta no PC? Pode ler o QR, " +
+                                "ou abrir a porta da firewall: no PC, F1 › TELEMÓVEL.\n\n" + ajudaTailscale())
                             else -> dizer("Encontrei vários: ${achados.joinToString()} — escreva o certo em baixo.")
                         }
                     }
@@ -253,12 +259,27 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun ajudaTailscale() = "Com o Tailscale: abra a app Tailscale, toque no nome do PC, copie o endereço " +
+        "que começa por 100. e escreva-o em cima."
+
+    private fun ipv4(cm: ConnectivityManager, rede: Network?): String? =
+        cm.getLinkProperties(rede)?.linkAddresses?.map { it.address }
+            ?.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress
+
+    /** v1.6: o endereço no Wi-Fi de casa. Com o Tailscale ligado a rede "ativa" é a VPN (100.x), e a app
+     *  procurava lá o PC em vez de na rede de casa. */
+    @Suppress("DEPRECATION")
     private fun ipLocal(): String? {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return null
-        val lp = cm.getLinkProperties(cm.activeNetwork) ?: return null
-        return lp.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
-            ?.hostAddress
+        val rede = cm.allNetworks.firstOrNull { n ->
+            val c = cm.getNetworkCapabilities(n)
+            c != null && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+        }
+        return ipv4(cm, rede)
     }
+
+    private fun doTailscale(ip: String) = ip.startsWith("100.") && privado(ip)
 
     // ── a Jarvis (painel do PC) ────────────────────────────────────────────
     private fun privado(host: String?): Boolean {
@@ -276,9 +297,12 @@ class MainActivity : Activity() {
         val c = cm.getNetworkCapabilities(cm.activeNetwork)
             ?: return "O telemóvel não tem rede. Ligue o Wi-Fi de casa."
         val wifi = c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-        val temTailscale = (prefs.getString("enderecos", "") ?: "").contains("100.")
+        val sabeTailscale = ((prefs.getString("enderecos", "") ?: "") + "," + (prefs.getString("ultimo_ip", "") ?: ""))
+            .split(",").any { doTailscale(it.trim()) }
         if (c.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
-            return if (temTailscale) "Está ligado por VPN (Tailscale). Confirme que o Tailscale também está ligado no PC e que a Jarvis está aberta."
+            return if (doTailscale(ipv4(cm, cm.activeNetwork) ?: ""))
+                       if (sabeTailscale) "O Tailscale está ligado aqui. Confirme que também está ligado no PC (mesma conta) e que a Jarvis está aberta."
+                       else "O Tailscale está ligado, mas ainda não sei o endereço do PC. Toque em ⋮ › Mudar de PC. " + ajudaTailscale()
                    else "Há uma VPN ligada no telemóvel que não é o Tailscale: desligue-a. Para usar fora de casa, use o Tailscale no telemóvel e no PC (mesma conta)."
         if (!wifi)
             return "Está em dados móveis. Em casa: ligue o Wi-Fi. Fora de casa: ligue o Tailscale no telemóvel e no PC (mesma conta)."
