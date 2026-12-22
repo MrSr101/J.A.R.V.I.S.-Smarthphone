@@ -1,0 +1,318 @@
+package pt.jarvis.telemovel
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.ConnectivityManager
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.webkit.PermissionRequest
+import android.webkit.SslErrorHandler
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ScrollView
+import android.widget.TextView
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Jarvis no telemóvel: mostra o painel da Jarvis do PC (o mesmo do QR code) numa app,
+ * com o microfone autorizado e o certificado da Jarvis aceite só na rede de casa.
+ */
+class MainActivity : Activity() {
+
+    private val prefs by lazy { getSharedPreferences("jarvis", Context.MODE_PRIVATE) }
+    private val ui = Handler(Looper.getMainLooper())
+    private var web: WebView? = null
+    private var pedidoMicro: PermissionRequest? = null
+    private var estado: TextView? = null
+    private var tentativas = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        pedirMicro()
+        val url = prefs.getString("url", null)
+        if (url.isNullOrBlank()) mostrarInicio() else mostrarJarvis(url, url)
+    }
+
+    /** v1.1: o Android 15+ desenha por baixo das barras; isto empurra a página para dentro delas. */
+    private fun margens(v: View) {
+        v.setOnApplyWindowInsetsListener { vista, ins ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val b = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or
+                    WindowInsets.Type.displayCutout())
+                vista.setPadding(b.left, b.top, b.right, b.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                vista.setPadding(ins.systemWindowInsetLeft, ins.systemWindowInsetTop,
+                    ins.systemWindowInsetRight, ins.systemWindowInsetBottom)
+            }
+            ins
+        }
+        v.requestApplyInsets()
+    }
+
+    // ── permissões ─────────────────────────────────────────────────────────
+    private fun temMicro() =
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun pedirMicro() {
+        if (!temMicro()) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        val p = pedidoMicro ?: return
+        pedidoMicro = null
+        if (temMicro()) p.grant(p.resources) else p.deny()
+    }
+
+    // ── ecrã inicial (ligar ao PC) ─────────────────────────────────────────
+    private fun texto(t: String, tam: Float, cor: Int = Color.parseColor("#DDE3ED"), negrito: Boolean = false) =
+        TextView(this).apply {
+            text = t
+            textSize = tam
+            setTextColor(cor)
+            if (negrito) setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, 12, 0, 12)
+        }
+
+    private fun botao(t: String, acao: () -> Unit) = Button(this).apply {
+        text = t
+        isAllCaps = false
+        textSize = 16f
+        setOnClickListener { acao() }
+    }
+
+    private fun mostrarInicio(aviso: String = "") {
+        web?.destroy()
+        web = null
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 96, 48, 48)
+        }
+        col.addView(texto("J.A.R.V.I.S.", 32f, Color.parseColor("#3FD0FF"), true))
+        col.addView(texto("Ligar à Jarvis do PC", 18f))
+        col.addView(texto(
+            "1. O telemóvel e o PC na MESMA rede Wi-Fi.\n" +
+            "2. No PC: menu (F1) › TELEMÓVEL › ABRIR CONTROLO REMOTO (QR).\n" +
+            "3. Aqui: toque em LER O CÓDIGO QR e aponte para o ecrã do PC.\n" +
+            "Depois disso a app volta a ligar-se sozinha.", 14f, Color.parseColor("#8A96A8")))
+        col.addView(botao("📷  Ler o código QR do PC") { lerQr() })
+        col.addView(botao("🔎  Procurar a Jarvis na rede") { procurar() })
+        val campo = EditText(this).apply {
+            hint = "ou escreva o endereço (ex.: 192.168.1.50)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#5E6A7E"))
+            setSingleLine()
+            setText(prefs.getString("ultimo_ip", "") ?: "")
+        }
+        col.addView(campo)
+        col.addView(botao("Ligar") { ligarManual(campo.text.toString()) })
+        estado = texto(aviso, 14f, Color.parseColor("#FFB300"))
+        col.addView(estado)
+        val rolar = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#07101C"))
+            addView(col)
+        }
+        setContentView(rolar)
+        margens(rolar)
+    }
+
+    private fun dizer(t: String) = ui.post { estado?.text = t }
+
+    private fun lerQr() {
+        val opcoes = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .build()
+        GmsBarcodeScanning.getClient(this, opcoes).startScan()
+            .addOnSuccessListener { codigo ->
+                val lido = codigo.rawValue ?: ""
+                val u = Uri.parse(lido)
+                if (u.scheme?.startsWith("http") == true && u.host != null) {
+                    val base = "${u.scheme}://${u.host}" + (if (u.port > 0) ":${u.port}" else "")
+                    guardar(base, u.host!!)
+                    mostrarJarvis(lido, base)
+                } else dizer("Esse QR não é o da Jarvis.")
+            }
+            .addOnFailureListener { dizer("Não consegui ler o QR: ${it.message}") }
+    }
+
+    private fun ligarManual(escrito: String) {
+        var t = escrito.trim().removeSuffix("/")
+        if (t.isEmpty()) { dizer("Escreva o endereço que aparece no PC."); return }
+        if (!t.startsWith("http")) t = if (t.contains(":")) "https://$t" else "https://$t:8001"
+        val host = Uri.parse(t).host ?: ""
+        guardar(t, host)
+        mostrarJarvis(t, t)
+    }
+
+    private fun guardar(base: String, host: String) {
+        prefs.edit().putString("url", base).putString("ultimo_ip", host).apply()
+    }
+
+    /** Procura na rede Wi-Fi um PC com a porta da Jarvis (8001) aberta. */
+    private fun procurar() {
+        val meu = ipLocal()
+        if (meu == null) { dizer("Não estou ligado a uma rede Wi-Fi."); return }
+        val prefixo = meu.substringBeforeLast(".")
+        dizer("A procurar em $prefixo.* …")
+        val achados = mutableListOf<String>()
+        val faltam = AtomicInteger(254)
+        val pool = Executors.newFixedThreadPool(48)
+        for (i in 1..254) {
+            val ip = "$prefixo.$i"
+            pool.execute {
+                try {
+                    Socket().use { s -> s.connect(InetSocketAddress(ip, 8001), 450) }
+                    synchronized(achados) { achados.add(ip) }
+                } catch (_: Exception) {
+                }
+                if (faltam.decrementAndGet() == 0) {
+                    pool.shutdown()
+                    ui.post {
+                        when (achados.size) {
+                            0 -> dizer("Não encontrei a Jarvis. Ela está aberta no PC? A firewall do PC deixa " +
+                                "(telemovel_firewall.bat)? Pode também ler o QR.")
+                            1 -> { guardar("https://${achados[0]}:8001", achados[0]); mostrarJarvis(
+                                "https://${achados[0]}:8001", "https://${achados[0]}:8001") }
+                            else -> dizer("Encontrei vários: ${achados.joinToString()} — escreva o certo em baixo.")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun ipLocal(): String? {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return null
+        val lp = cm.getLinkProperties(cm.activeNetwork) ?: return null
+        return lp.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+            ?.hostAddress
+    }
+
+    // ── a Jarvis (painel do PC) ────────────────────────────────────────────
+    private fun privado(host: String?): Boolean {
+        if (host == null) return false
+        if (host.endsWith(".local") || host == "localhost") return true
+        val p = host.split(".").mapNotNull { it.toIntOrNull() }
+        if (p.size != 4) return false
+        return p[0] == 10 || p[0] == 127 || (p[0] == 192 && p[1] == 168) ||
+            (p[0] == 172 && p[1] in 16..31) || (p[0] == 100 && p[1] in 64..127)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun mostrarJarvis(abrir: String, base: String) {
+        tentativas = 0
+        val raiz = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#07101C")) }
+        val w = WebView(this)
+        web = w
+        w.setBackgroundColor(Color.parseColor("#07101C"))
+        w.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            allowFileAccess = false
+        }
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                ui.post {
+                    val quer = request.resources.filter {
+                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+                    }.toTypedArray()
+                    if (quer.isEmpty()) { request.deny(); return@post }
+                    if (temMicro()) request.grant(quer) else { pedidoMicro = request; pedirMicro() }
+                }
+            }
+        }
+        w.webViewClient = object : WebViewClient() {
+            override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                // O certificado é feito pela própria Jarvis: aceito-o SÓ em endereços da rede de casa.
+                if (privado(Uri.parse(error.url).host)) handler.proceed() else handler.cancel()
+            }
+
+            override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
+                if (!req.isForMainFrame) return
+                tentativas++
+                val html = "<html><body style='background:#07101C;color:#DDE3ED;font-family:sans-serif;" +
+                    "text-align:center;padding-top:30%'><h2 style='color:#3FD0FF'>A Jarvis não responde</h2>" +
+                    "<p>Ela está aberta no PC? Mesma rede Wi-Fi?</p><p style='color:#5E6A7E'>" +
+                    "A tentar outra vez… ($tentativas)</p></body></html>"
+                view.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                ui.postDelayed({ if (web === view) view.loadUrl(base) }, 5000)
+            }
+        }
+        raiz.addView(w, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val menu = Button(this).apply {
+            text = "⋮"
+            textSize = 18f
+            setTextColor(Color.parseColor("#3FD0FF"))
+            setBackgroundColor(Color.parseColor("#3307101C"))
+            setOnClickListener { v -> abrirMenu(v, base) }
+        }
+        raiz.addView(menu, FrameLayout.LayoutParams(110, 110, Gravity.BOTTOM or Gravity.START).apply {
+            bottomMargin = 190
+        })
+        setContentView(raiz)
+        margens(raiz)
+        w.loadUrl(abrir)
+    }
+
+    private fun abrirMenu(ancora: View, base: String) {
+        PopupMenu(this, ancora).apply {
+            menu.add(0, 1, 0, "Recarregar")
+            menu.add(0, 2, 1, "Ler QR de novo (emparelhar)")
+            menu.add(0, 3, 2, "Mudar de PC / endereço")
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    1 -> web?.loadUrl(base)
+                    2 -> lerQr()
+                    3 -> { prefs.edit().remove("url").apply(); mostrarInicio() }
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        val w = web
+        if (w != null && w.canGoBack()) w.goBack() else super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        web?.destroy()
+        super.onDestroy()
+    }
+}

@@ -1,0 +1,25 @@
+# Jarvis no telemóvel (Android)
+
+App simples para falar com a **Jarvis do PC** a partir do telemóvel (mesma rede Wi-Fi).
+Mostra o painel da Jarvis com o **microfone autorizado** e aceita o certificado da Jarvis
+**só em endereços da rede de casa** (192.168.x.x, 10.x.x.x…).
+
+## Instalar
+1. Separador **Releases** (à direita) › última versão › **Jarvis.apk** (abrir no telemóvel).
+2. O Android pergunta se deixa instalar apps desta origem: **Definições › Permitir desta origem**.
+3. Abrir a app **Jarvis** › **Permitir** o microfone.
+
+## Ligar ao PC (uma vez)
+1. No PC: abrir a Jarvis › **F1** › **TELEMÓVEL** › **ABRIR CONTROLO REMOTO (QR)**.
+2. Na app: **Ler o código QR do PC**.
+3. Pronto: das próximas vezes liga-se sozinha (mesmo depois de reiniciar o PC).
+
+Se não ligar: na pasta da Jarvis, duplo clique em `telemovel_firewall.bat` (abre a porta 8001) e
+confirme que a rede Wi-Fi do Windows está como **Privada**.
+
+## Construir
+O APK de cada versão é publicado em Releases sempre com a mesma assinatura (para o Android aceitar a
+atualização por cima). O GitHub Actions só verifica que o código compila.
+
+## Também pelo PC
+Com a Jarvis aberta, no Chrome do telemóvel: `IP-DO-PC:8000/app` descarrega a app.
