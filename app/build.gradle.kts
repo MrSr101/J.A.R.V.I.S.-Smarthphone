@@ -10,8 +10,10 @@ android {
         applicationId = "pt.jarvis.telemovel"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "2.0"
+        // o emulador de testes é x86_64; os telemóveis são ARM
+        ndk { abiFilters += if (project.hasProperty("emulador")) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a") }
     }
     buildTypes {
         getByName("debug") { isMinifyEnabled = false }
@@ -20,10 +22,17 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    androidResources { noCompress += "tflite" }
+    packaging { jniLibs { useLegacyPackaging = true } }     // APK com metade do tamanho
     kotlinOptions { jvmTarget = "17" }
 }
 
 dependencies {
     // Leitor de QR da Google (Play Services): sem pedir a permissão da câmara à app
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // Ligação de voz ao PC (WebSocket)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // "Hey Jarvis" no próprio telemóvel (modelos do openWakeWord)
+    implementation("com.google.ai.edge.litert:litert:1.4.0")
+    testImplementation("junit:junit:4.13.2")
 }

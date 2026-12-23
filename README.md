@@ -1,14 +1,24 @@
 # Jarvis no telemóvel (Android)
 
 App simples para falar com a **Jarvis do PC** a partir do telemóvel (mesma rede Wi-Fi).
-Mostra o painel da Jarvis com o **microfone autorizado** e aceita o certificado da Jarvis
-**só em endereços da rede de casa** (192.168.x.x, 10.x.x.x…).
+Aceita o certificado da Jarvis **só em endereços da rede de casa** (192.168.x.x, 10.x.x.x…).
+
+## O que faz (2.0)
+- **A Jarvis fala no telemóvel** e pode interrompê-la, a falar por cima ou com um toque.
+- **Funciona fora da app**: bolinha por cima das outras apps, notificação, e ouve com o ecrã desligado.
+- **Acorda com "Hey Jarvis"**, ou só com "Jarvis" depois de *Ensinar-lhe a minha voz* (30 segundos).
+- **Faz as coisas no telemóvel**: música no Spotify, calendário, contar e ler as mensagens do WhatsApp que
+  ainda estão nas notificações, abrir apps.
+
+A palavra é reconhecida no próprio telemóvel: no modo "só quando a chamo", o som só vai para o PC depois disso. As mensagens
+só são lidas quando as pede; o texto passa pelo PC e pelo Gemini (Google) para a Jarvis o poder dizer.
 
 ## Instalar
 1. No telemóvel, abra este link: **[Descarregar Jarvis.apk](https://github.com/MrSr101/j.a.r.v.i.s.-smarthphone/raw/main/Jarvis.apk)**
-   (versão 1.6; instala-se por cima da anterior).
+   (versão 2.0; instala-se por cima da anterior).
 2. O Android pergunta se deixa instalar apps desta origem: **Definições › Permitir desta origem**.
-3. Abrir a app **Jarvis** › **Permitir** o microfone.
+3. Abrir a app **Jarvis** › **⋮** › **Voz e permissões** › seguir a lista.
+   Se o Android disser *definição restrita*: Definições › Apps › Jarvis › ⋮ › **Permitir definições restritas**.
 
 ## Ligar ao PC (uma vez)
 1. No PC: abrir a Jarvis › **F1** › **TELEMÓVEL** › **ABRIR CONTROLO REMOTO (QR)**.
@@ -29,3 +39,9 @@ Com a Jarvis aberta, no Chrome do telemóvel: `IP-DO-PC:8000/app` descarrega a a
 1. Instale o **Tailscale** no PC (tailscale.com/download) e no telemóvel (Play Store), com a mesma conta.
 2. Abra a app da Jarvis uma vez em casa (ela aprende os dois endereços do PC).
 3. Fora de casa, com o Tailscale ligado no telemóvel, a app usa sozinha o endereço do Tailscale.
+
+Precisa da Jarvis v15.8 ou mais nova no PC. Depois de reiniciar o telemóvel, abra a app uma vez.
+
+## Créditos
+Reconhecimento da palavra: modelos do [openWakeWord](https://github.com/dscripka/openWakeWord) de David Scripka
+(código Apache 2.0; modelos `hey_jarvis`, `melspectrogram` e `embedding` CC BY-NC-SA 4.0, **só uso não comercial**).

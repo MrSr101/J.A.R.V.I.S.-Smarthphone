@@ -68,19 +68,23 @@ class MainActivity : Activity() {
         fun guardarDispositivo(t: String) {
             if (paginaDaJarvis && t.length in 20..200) prefs.edit().putString("dispositivo", t).apply()
         }
+        /** v2.0: a voz é da app (funciona em 2.º plano); a página só mostra o botão e o estado. */
+        @JavascriptInterface
+        fun vozEstado(): String = ServicoVoz.eu?.estado?.name ?: "PARADA"
+        @JavascriptInterface
+        fun vozModo(): String = prefs.getString("modo", "") ?: ""
+        @JavascriptInterface
+        fun vozChamada(): String = ServicoVoz.chamada(this@MainActivity)
+        @JavascriptInterface
+        fun vozTocar() { ui.post { if (paginaDaJarvis) tocarVoz() } }
+        @JavascriptInterface
+        fun vozTrocarModo() { ui.post { if (paginaDaJarvis) trocarModo() } }
         @JavascriptInterface
         fun dispositivo(): String = if (paginaDaJarvis) prefs.getString("dispositivo", "") ?: "" else ""
     }
 
     /** Endereços do PC por ordem: o que funcionou da última vez, depois os outros que o PC disse. */
-    private fun bases(principal: String): List<String> {
-        val u = Uri.parse(principal)
-        val porta = if (u.port > 0) u.port else 8001
-        val hosts = mutableListOf(u.host ?: "")
-        (prefs.getString("enderecos", "") ?: "").split(",").map { it.trim() }
-            .filter { it.isNotEmpty() && privado(it) && it !in hosts }.forEach { hosts.add(it) }
-        return hosts.filter { it.isNotEmpty() }.map { "${u.scheme ?: "https"}://$it:$porta" }
-    }
+    private fun bases(principal: String) = Rede.bases(principal, prefs.getString("enderecos", "") ?: "")
 
     private fun aprenderEnderecos(base: String) {
         val host = Uri.parse(base).host ?: return
@@ -100,9 +104,170 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        pedirMicro()
         val url = prefs.getString("url", null)
         if (url.isNullOrBlank()) mostrarInicio() else mostrarJarvis(url, url)
+        chamadaComoAssistente(intent)
+    }
+
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        chamadaComoAssistente(i)
+    }
+
+    /** Segurar o botão de ligar (se a Jarvis for a assistente do telemóvel): abre já a ouvir. */
+    private fun chamadaComoAssistente(i: Intent?) {
+        if (i?.action == Intent.ACTION_ASSIST && emparelhado()) ligarVoz(ServicoVoz.ACORDAR)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Acoes.appVisivel = true
+        ServicoVoz.aoMudar = { pintarVoz() }
+        if (preparar != null) mostrarPreparar()     // voltou das definições: mostra o que já ficou feito
+        else if (emparelhado() && prefs.getBoolean("voz_ligada", true)) ligarVoz(null)
+        ServicoVoz.eu?.verBolinha()
+        pintarVoz()
+    }
+
+    override fun onPause() {
+        Acoes.appVisivel = false
+        ServicoVoz.aoMudar = null
+        super.onPause()
+    }
+
+    // ── v2.0: voz da app ───────────────────────────────────────────────────
+    private var preparar: View? = null
+
+    private fun emparelhado() = !prefs.getString("dispositivo", "").isNullOrEmpty() && !prefs.getString("url", "").isNullOrEmpty()
+
+    /** Liga o serviço, mas só depois de ele ter dito como quer ser ouvido e de haver micro. */
+    private fun ligarVoz(acao: String?) {
+        if (prefs.getString("modo", "").isNullOrEmpty() || !temMicro()) { if (acao != null) mostrarPreparar(); return }
+        ServicoVoz.ligar(this, acao)
+    }
+
+    private fun tocarVoz() {
+        if (prefs.getString("modo", "").isNullOrEmpty() || !temMicro()) { mostrarPreparar(); return }
+        val s = ServicoVoz.eu
+        if (s != null) s.toque()
+        else { prefs.edit().putBoolean("voz_ligada", true).apply(); ligarVoz(ServicoVoz.ACORDAR) }
+    }
+
+    private val modos = listOf("hey" to "👂  Só quando a chamo pelo nome", "sempre" to "🔁  Sempre a ouvir, como no PC",
+        "toque" to "✋  Só quando toco")
+
+    private fun trocarModo() {
+        val i = modos.indexOfFirst { it.first == prefs.getString("modo", "") }
+        if (i < 0) { mostrarPreparar(); return }
+        val novo = modos[(i + 1) % modos.size]
+        prefs.edit().putString("modo", novo.first).apply()
+        android.widget.Toast.makeText(this, novo.second, android.widget.Toast.LENGTH_SHORT).show()
+        pintarVoz()
+    }
+
+    private fun pintarVoz() {
+        web?.evaluateJavascript("window.pintarVozApp && pintarVozApp()", null)
+    }
+
+    /** O que a Jarvis precisa para trabalhar neste telemóvel: diz o que falta e leva lá num toque. */
+    private fun mostrarPreparar() {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 48, 48, 48) }
+        val cinza = Color.parseColor("#8A96A8")
+        fun titulo(t: String) = col.addView(texto(t, 18f, Color.parseColor("#3FD0FF"), true))
+        fun linha(feito: Boolean, nome: String, paraQue: String, acao: () -> Unit) {
+            col.addView(botao((if (feito) "✅  " else "⬜  ") + nome, acao).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                isEnabled = !feito
+            })
+            if (!feito) col.addView(texto(paraQue, 13f, cinza).apply { setPadding(12, 0, 0, 16) })
+        }
+        col.addView(texto("Voz e permissões", 26f, Color.WHITE, true))
+        titulo("1. Quando é que a Jarvis o ouve?")
+        val atual = prefs.getString("modo", "")
+        for ((m, nome) in modos) col.addView(botao((if (m == atual) "🔵  " else "⚪  ") + nome.substring(nome.indexOf(' ')).trim()) {
+            prefs.edit().putString("modo", m).putBoolean("voz_ligada", true).apply()
+            ligarVoz(null)
+            mostrarPreparar()
+        }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+        if (ServicoVoz.eu != null) {
+            col.addView(botao("🎓  Ensinar-lhe a minha voz") { ensinar() }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+            col.addView(texto(if (ServicoVoz.chamada(this).contains("Hey")) "Demora 30 segundos. Sem isto tem de dizer «Hey Jarvis», à inglesa."
+                else "Feito: basta dizer «Jarvis». Pode repetir se ela falhar.", 13f, cinza).apply { setPadding(12, 0, 0, 16) })
+        }
+        titulo("2. O que pode fazer")
+        linha(temMicro(), "Microfone", "Para o ouvir.") { pedir(Manifest.permission.RECORD_AUDIO) }
+        if (Build.VERSION.SDK_INT >= 33) linha(tem(Manifest.permission.POST_NOTIFICATIONS), "Mostrar a notificação da Jarvis",
+            "Para ver quando ela está a ouvir e a calar ou desligar sem abrir a app.") { pedir(Manifest.permission.POST_NOTIFICATIONS) }
+        linha(android.provider.Settings.canDrawOverlays(this), "Mostrar por cima (bolinha)",
+            "Para a bolinha aparecer nas outras apps e para ela conseguir abrir o Spotify com a app fechada.") {
+            abrirDefinicao(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:$packageName") }
+        linha(Avisos.autorizado(this), "Notificações (WhatsApp e Spotify)",
+            "Para contar e ler mensagens e comandar a música. Ligue \"Jarvis\" na lista.\n" +
+            "Se o Android disser \"definição restrita\": toque em \"Informações da app\" aqui em baixo, depois em ⋮ (canto de cima) › " +
+            "Permitir definições restritas, e volte a tentar.") { abrirDefinicao(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) }
+        linha(tem(Manifest.permission.WRITE_CALENDAR), "Calendário", "Para adicionar e ver eventos.") {
+            pedir(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR) }
+        titulo("3. Opções")
+        fun opcao(chave: String, nome: String) {
+            val sim = prefs.getBoolean(chave, true)
+            col.addView(botao((if (sim) "🔵  " else "⚪  ") + nome) {
+                prefs.edit().putBoolean(chave, !sim).apply()
+                ServicoVoz.eu?.verBolinha()
+                mostrarPreparar()
+            }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
+        }
+        opcao("interromper", "Calar-se quando falo por cima")
+        opcao("bolinha", "Bolinha por cima das outras apps")
+        col.addView(botao("ℹ  Informações da app") {
+            abrirDefinicao(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName") })
+        col.addView(botao("PRONTO") {
+            preparar = null
+            prefs.edit().putBoolean("preparado", true).apply()
+            val url = prefs.getString("url", null)
+            if (url.isNullOrBlank()) mostrarInicio() else mostrarJarvis(url, url)
+            ligarVoz(null)
+        })
+        val onde = (preparar as? ScrollView)?.scrollY ?: 0
+        val rolar = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#07101C")); addView(col) }
+        web?.destroy()
+        web = null
+        preparar = rolar
+        setContentView(rolar)
+        margens(rolar)
+        rolar.post { rolar.scrollTo(0, onde) }
+    }
+
+    /** Lição de 30 s: 5 vezes "Jarvis" e uma frase. Fica tudo neste telemóvel. */
+    private fun ensinar() {
+        val s = ServicoVoz.eu ?: return
+        val janela = android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle("Ensinar a minha voz")
+            .setMessage("Num sítio calmo…").setNegativeButton("Cancelar", null).setOnDismissListener { s.pararDeEnsinar() }.create()
+        janela.setCanceledOnTouchOutside(false)
+        janela.show()
+        janela.findViewById<TextView>(android.R.id.message)?.textSize = 20f
+        s.ensinar { t ->
+            if (t.isNotEmpty()) janela.setMessage(t)
+            else if (janela.isShowing) {
+                janela.setMessage("Já está. A partir de agora basta dizer «Jarvis».")
+                janela.getButton(android.app.AlertDialog.BUTTON_NEGATIVE)?.text = "OK"
+                if (preparar != null) mostrarPreparar()
+            }
+        }
+    }
+
+    private fun tem(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    /** Pede; se ele já recusou duas vezes o Android não pergunta mais, e só dá nas definições. */
+    private fun pedir(vararg p: String) {
+        val ja = prefs.getInt("pedi_" + p[0], 0)
+        if (ja >= 2 && !shouldShowRequestPermissionRationale(p[0]))
+            abrirDefinicao(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName")
+        else { prefs.edit().putInt("pedi_" + p[0], ja + 1).apply(); requestPermissions(p, 8) }
+    }
+
+    private fun abrirDefinicao(acao: String, dados: String? = null) {
+        try { startActivity(Intent(acao).apply { if (dados != null) data = Uri.parse(dados) }) }
+        catch (_: Exception) { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
     }
 
     /** v1.1: o Android 15+ desenha por baixo das barras; isto empurra a página para dentro delas. */
@@ -132,6 +297,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(code, perms, res)
+        if (code == 8) { ligarVoz(null); if (preparar != null) mostrarPreparar(); return }
         val p = pedidoMicro ?: return
         pedidoMicro = null
         if (temMicro()) p.grant(p.resources) else p.deny()
@@ -203,6 +369,7 @@ class MainActivity : Activity() {
                 if (u.scheme?.startsWith("http") == true && u.host != null) {
                     val base = "${u.scheme}://${u.host}" + (if (u.port > 0) ":${u.port}" else "")
                     guardar(base, u.host!!)
+                    prefs.edit().remove("pc_chave").apply()     // QR novo = o senhor confirma que é este o PC
                     mostrarJarvis(lido, base)
                 } else dizer("Esse QR não é o da Jarvis.")
             }
@@ -282,14 +449,7 @@ class MainActivity : Activity() {
     private fun doTailscale(ip: String) = ip.startsWith("100.") && privado(ip)
 
     // ── a Jarvis (painel do PC) ────────────────────────────────────────────
-    private fun privado(host: String?): Boolean {
-        if (host == null) return false
-        if (host.endsWith(".local") || host == "localhost") return true
-        val p = host.split(".").mapNotNull { it.toIntOrNull() }
-        if (p.size != 4) return false
-        return p[0] == 10 || p[0] == 127 || (p[0] == 192 && p[1] == 168) ||
-            (p[0] == 172 && p[1] in 16..31) || (p[0] == 100 && p[1] in 64..127)
-    }
+    private fun privado(host: String?) = Rede.privado(host)
 
     /** v1.4: porque é que não chega ao PC? (dados móveis / VPN / PC fechado) */
     private fun motivoRede(): String {
@@ -355,7 +515,22 @@ class MainActivity : Activity() {
                     val atual = lista.getOrNull(indice)
                     if (atual != null && indice > 0) prefs.edit().putString("url", atual).apply()
                     if (atual != null) aprenderEnderecos(atual)
+                    if (Uri.parse(url).path == "/" && emparelhado()) {
+                        if (!prefs.getBoolean("preparado", false)) mostrarPreparar()
+                        else if (ServicoVoz.eu == null && prefs.getBoolean("voz_ligada", true) && Acoes.appVisivel) ligarVoz(null)
+                        ServicoVoz.eu?.tentarJa()
+                    }
                 }
+            }
+
+            /** O Android fecha a página para poupar memória: sem isto fechava a app toda, com a voz. */
+            override fun onRenderProcessGone(view: WebView, d: android.webkit.RenderProcessGoneDetail): Boolean {
+                if (web === view) web = null
+                (view.parent as? ViewGroup)?.removeView(view)
+                view.destroy()
+                avisoCarregar?.apply { text = "A voz continua ligada. Toque para voltar a abrir a página."; visibility = View.VISIBLE
+                    setOnClickListener { mostrarJarvis(base, base) } }
+                return true
             }
 
             override fun onReceivedError(view: WebView, req: WebResourceRequest, err: WebResourceError) {
@@ -465,11 +640,13 @@ class MainActivity : Activity() {
             menu.add(0, 1, 0, "Recarregar")
             menu.add(0, 2, 1, "Ler QR de novo (emparelhar)")
             menu.add(0, 3, 2, "Mudar de PC / endereço")
+            menu.add(0, 4, 3, "Voz e permissões")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> web?.loadUrl(base)
                     2 -> lerQr()
                     3 -> { prefs.edit().remove("url").apply(); mostrarInicio() }
+                    4 -> mostrarPreparar()
                 }
                 true
             }
@@ -481,7 +658,9 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         val w = web
-        if (w != null && w.canGoBack()) w.goBack() else super.onBackPressed()
+        val url = prefs.getString("url", null)
+        if (preparar != null && !url.isNullOrBlank()) { preparar = null; mostrarJarvis(url, url) }
+        else if (w != null && w.canGoBack()) w.goBack() else super.onBackPressed()
     }
 
     override fun onDestroy() {
