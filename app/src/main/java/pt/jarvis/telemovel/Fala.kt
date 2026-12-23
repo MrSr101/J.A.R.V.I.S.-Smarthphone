@@ -3,6 +3,8 @@ package pt.jarvis.telemovel
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Build
+import android.os.SystemClock
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -23,6 +25,8 @@ class Fala {
         .setBufferSizeInBytes(maxOf(HZ / 2,     // 250 ms
             AudioTrack.getMinBufferSize(HZ, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)))
         .setTransferMode(AudioTrack.MODE_STREAM).build()
+        // uma resposta curta ("Sim.") não enche a memória do som: sem isto podia ficar à espera de mais
+        .also { if (Build.VERSION.SDK_INT >= 31) it.setStartThresholdInFrames(FATIA / 2) }
     private val fila = LinkedBlockingQueue<ByteArray>()
     private val volumes = ArrayDeque<Pair<Int, Double>>()       // (fim da fatia em amostras, volume)
     private val tranca = Any()
@@ -32,7 +36,8 @@ class Fala {
 
     private val fio = Thread({ correr() }, "jarvis-fala").apply { start() }
 
-    val aTocar: Boolean get() = fila.isNotEmpty() || escritas - pista.playbackHeadPosition > 0
+    @Volatile private var aJuntar = false
+    val aTocar: Boolean get() = aJuntar || fila.isNotEmpty() || escritas - pista.playbackHeadPosition > 0
 
     fun juntar(pcm: ByteArray) { fila.offer(pcm) }
 
@@ -55,6 +60,11 @@ class Fala {
         while (viva) {
             val b = try { fila.poll(200, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { null } ?: continue
             val minha = vez
+            if (escritas - pista.playbackHeadPosition <= 0) {   // vai começar: junta 0,3 s, para a rede poder falhar sem se ouvir
+                aJuntar = true
+                val ate = SystemClock.elapsedRealtime() + 350
+                while (minha == vez && viva && b.size + fila.sumOf { it.size } < HZ * 6 / 10 && SystemClock.elapsedRealtime() < ate) Thread.sleep(15)
+            }
             var i = 0
             while (i < b.size && minha == vez && viva) {
                 val n = minOf(FATIA, b.size - i)
@@ -67,9 +77,11 @@ class Fala {
                 // fora da tranca: write() espera que haja lugar, e parar() não pode esperar por ele
                 val foi = if (minha == vez) pista.write(b, i, n) else 0
                 synchronized(tranca) { if (minha == vez && foi > 0) escritas += foi / 2 }
+                aJuntar = false
                 if (foi <= 0) break
                 i += foi
             }
+            aJuntar = false
         }
     }
 

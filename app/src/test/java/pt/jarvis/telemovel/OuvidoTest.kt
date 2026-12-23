@@ -52,10 +52,10 @@ class OuvidoTest {
             fun micro(k: Int, eu: ShortArray?) = ShortArray(640) { s ->
                 (dela[maxOf(0, k - 2)][s] * eco + sala[k][s] + (eu?.get(s) ?: 0)).toInt().coerceIn(-32000, 32000).toShort() }
             var falsas = 0
-            for (k in 0 until 300) if (i.bloco(volume(micro(k, null)), tocado(k), 20.0)) falsas++
+            for (k in 0 until 300) if (micro(k, null).let { m -> i.bloco(volumeDaVoz(m, volume(m)), tocado(k), 20.0) }) falsas++
             assertEquals("eco $eco cortou-se a si própria", 0, falsas)
             val eu = fala(4.0, 6000.0, 120.0, 9).blocos()
-            val quando = (300 until 400).firstOrNull { k -> i.bloco(volume(micro(k, eu[k - 300])), tocado(k), 20.0) }
+            val quando = (300 until 400).firstOrNull { k -> micro(k, eu[k - 300]).let { m -> i.bloco(volumeDaVoz(m, volume(m)), tocado(k), 20.0) } }
             assertTrue("eco $eco: não ouviu", quando != null)
             assertTrue("eco $eco: demorou ${(quando!! - 300) * 40} ms", quando - 300 < (if (eco < 0.3) 25 else 90))
         }
@@ -93,5 +93,35 @@ class OuvidoTest {
         val enganado = Ganho(60.0)
         fala(3.0, 3000.0, 140.0, 2).blocos().forEach { enganado.aprender(volume(it), false) }
         assertEquals("não corrigiu", 1.0, enganado.vezes, 0.0)
+    }
+
+    /** Teclas, pancada, sopro e roupa, uns a seguir aos outros. */
+    private fun barulhos(n: Int): ShortArray {
+        val r = java.util.Random(5)
+        val o = DoubleArray(n)
+        fun junta(de: Int, quanto: Int, forca: (Int) -> Double) { for (k in 0 until quanto) if (de + k < n) o[de + k] += r.nextGaussian() * forca(k) }
+        for (s in 0 until n step 64000) {
+            for (t in 0 until 8) junta(s + t * 2000, 480) { k -> 9000 * kotlin.math.exp(-k / 130.0) }
+            junta(s + 20000, 4800) { k -> 6000 * kotlin.math.exp(-k / 1000.0) }
+            junta(s + 30000, 14000) { k -> 2500 * sin(PI * k / 14000) }
+            junta(s + 48000, 12000) { k -> if (k / 640 % 3 == 0) 3500.0 else 300.0 }
+        }
+        return ShortArray(n) { o[it].toInt().coerceIn(-32000, 32000).toShort() }
+    }
+
+    @Test fun `barulhos nao a calam nem abrem a conversa`() {
+        val sons = barulhos(16000 * 40).blocos()
+        val voz = Voz()
+        assertEquals("abriu a conversa", 0, sons.count { b -> voz.bloco(volume(b)) { periodicidade(b) > E_VOZ } })
+        assertTrue("sem o teste da voz abria", Voz().let { v -> sons.count { v.bloco(volume(it)) } } > 200)
+        for (eco in listOf(0.0, 0.05, 0.3)) {
+            val i = Interrupcao()
+            val dela = fala(40.0, 9000.0, 210.0, 7).blocos()
+            val cortes = sons.indices.count { k ->
+                val m = ShortArray(640) { s -> (dela[k][s] * eco + sons[k][s]).toInt().coerceIn(-32000, 32000).toShort() }
+                i.bloco(volumeDaVoz(m, volume(m)), (maxOf(0, k - 7)..k).maxOf { volume(dela[it]) }, 20.0)
+            }
+            assertTrue("eco $eco: $cortes cortes em 40 s", cortes <= 1)
+        }
     }
 }

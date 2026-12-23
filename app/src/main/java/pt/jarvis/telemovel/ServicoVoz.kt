@@ -90,6 +90,9 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
     @Volatile private var ligado = false
     @Volatile private var pensar = 0L           // até quando mostrar "a pensar"
     @Volatile private var ate = 0L              // acordada até
+    @Volatile private var ignorar = 0L          // interrompida: o que ainda vinha a caminho não se toca (partia em duas a frase do senhor)
+    @Volatile private var pcFala = false        // o PC ainda está a mandar voz: um buraco na rede não é o fim da fala
+    @Volatile private var ultimoSom = 0L
     @Volatile private var acabarDepois = false  // pôs música: acaba a conversa quando se calar
     @Volatile private var vivo = true
     @Volatile private var cortar = false        // o senhor tocou para a calar
@@ -240,6 +243,7 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
 
     fun acordar() {
         porToque = false
+        pc.enviar(JSONObject().put("t", "chamou"))      // a conversa passa para aqui, mesmo que estivesse no PC
         acabarDepois = false
         ate = agora + CONVERSA_MS
         pedirFoco()
@@ -259,12 +263,13 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
     override fun ligacao(ligado: Boolean, porque: String) {
         this.ligado = ligado
         this.porque = porque
-        if (ligado) pc.enviar(JSONObject().put("t", "ola").put("versao", 10).put("mensagens", Avisos.autorizado(this)))
-        else { fala.parar(); ate = 0 }
+        if (ligado) pc.enviar(JSONObject().put("t", "ola").put("versao", 11).put("mensagens", Avisos.autorizado(this)))
+        else { pcFala = false; fala.parar(); ate = 0 }
         mudar(if (ligado) emEspera() else Estado.DESLIGADA, forcar = true)
     }
 
     override fun audio(pcm: ByteArray) {
+        if (ignorar > agora) return
         pensar = 0
         if (!fala.aTocar) pedirFoco()
         fala.juntar(pcm)
@@ -272,8 +277,8 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
 
     override fun mensagem(d: JSONObject) {
         when (d.optString("t")) {
-            "parar" -> fala.parar()
-            "estado" -> if (d.optString("estado") == "pensar") pensar = agora + 60_000 else pensar = 0
+            "parar" -> { ignorar = 0; pcFala = false; fala.parar() }
+            "estado" -> { pcFala = d.optString("estado") == "falar" && ignorar <= agora; if (d.optString("estado") == "pensar") pensar = agora + 60_000 else pensar = 0 }
             "aviso" -> recado(d.optString("texto"))
             "pedido" -> trabalho.execute {
                 val acao = d.optString("acao")
@@ -358,12 +363,14 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
                 continue
             }
             val cru = volume(bloco)
-            val aTocar = fala.aTocar
+            val soa = fala.aTocar
+            if (soa) ultimoSom = agora
+            val aTocar = soa || (pcFala && agora - ultimoSom < 1500)
             if (!aTocar) ganho.aprender(cru, licao != null || aTestar || (porToque && ate > agora))
             val b = ganho.subir(bloco)
             val v = cru * ganho.vezes
             nivel = v
-            val aFalar = !aTocar && voz.bloco(v)
+            val aFalar = !aTocar && voz.bloco(v) { periodicidade(b) > E_VOZ }
             ouveVoz = aFalar && voz.forte
             if (aFalar && !provado && (porToque || aTestar || licao != null)) { provado = true; prefs.edit().putBoolean("micro_ok", true).apply() }
             if (porToque && ligado && !aTocar) {
@@ -412,13 +419,16 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
             memoria.juntar(b)
             if (aTocar) {
                 if (!tocava) { tocava = true; interrupcao.recomecar(); calou(); mudar(Estado.FALAR) }
-                val porVoz = prefs.getBoolean("interromper", true) && interrupcao.bloco(v, fala.aSoar(), voz.silencio)
+                val porVoz = prefs.getBoolean("interromper", true) && interrupcao.bloco(volumeDaVoz(b, v), fala.aSoar(), voz.silencio,
+                    (ganho.nivel * ganho.vezes * .3).coerceIn(260.0, 900.0))
                 if (porVoz || cortar) {
+                    ignorar = agora + 1500      // o PC responde "parar" quando deixar de mandar
+                    pcFala = false
                     fala.parar()
                     pc.enviar(JSONObject().put("t", "interromper"))
                     ate = agora + CONVERSA_MS
                     acabarDepois = false
-                    if (porVoz) mandar(b, 14)   // o que ele já disse ao interromper (~0,5 s)
+                    if (porVoz) { voz.jaFala(); mandar(b, 14) }   // o que ele já disse ao interromper (~0,5 s)
                     cortar = false
                 }
                 continue
@@ -436,7 +446,7 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
             val acordada = ate > agora
             if (acordada && (aFalar || pensar > agora)) ate = agora + CONVERSA_MS
             if (acordada || espera == Estado.OUVIR) {
-                if (aFalar) mandar(b, 12) else calou()
+                if (aFalar) mandar(b, 18) else calou()
                 mudar(if (pensar > agora) Estado.PENSAR else Estado.OUVIR)
                 meio = false
                 continue
