@@ -199,14 +199,16 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) linha(tem(Manifest.permission.POST_NOTIFICATIONS), "Mostrar a notificação da Jarvis",
             "Para ver quando ela está a ouvir e a calar ou desligar sem abrir a app.") { pedir(Manifest.permission.POST_NOTIFICATIONS) }
         linha(android.provider.Settings.canDrawOverlays(this), "Mostrar por cima (bolinha)",
-            "Para a bolinha aparecer nas outras apps e para ela conseguir abrir o Spotify com a app fechada.") {
+            "Para a bolinha aparecer nas outras apps e para ela conseguir abrir o Spotify com a app fechada.\n" +
+            "Se o Android disser \"definição restrita\": \"Informações da app\" aqui em baixo › ⋮ (canto de cima) › Permitir definições restritas.") {
             abrirDefinicao(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:$packageName") }
-        linha(Avisos.autorizado(this), "Notificações (WhatsApp e Spotify)",
+        if (Avisos.existe(this)) linha(Avisos.autorizado(this), "Notificações (WhatsApp e Spotify)",
             "Para contar e ler mensagens e comandar a música. Ligue \"Jarvis\" na lista.\n" +
             "Se o Android disser \"definição restrita\": toque em \"Informações da app\" aqui em baixo, depois em ⋮ (canto de cima) › " +
             "Permitir definições restritas, e volte a tentar.") { abrirDefinicao(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS) }
         linha(tem(Manifest.permission.WRITE_CALENDAR), "Calendário", "Para adicionar e ver eventos.") {
             pedir(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR) }
+        if (!Avisos.existe(this)) col.addView(texto("WhatsApp: a Jarvis vê as mensagens no WhatsApp do PC.", 13f, cinza).apply { setPadding(12, 8, 0, 16) })
         titulo("3. Opções")
         fun opcao(chave: String, nome: String) {
             val sim = prefs.getBoolean(chave, true)

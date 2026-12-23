@@ -3,6 +3,7 @@ package pt.jarvis.telemovel
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -24,7 +25,10 @@ class Avisos : NotificationListenerService() {
 
         fun componente(c: Context) = ComponentName(c, Avisos::class.java)
 
-        fun autorizado(c: Context) = (Settings.Secure.getString(c.contentResolver, "enabled_notification_listeners") ?: "")
+        /** Só a versão "completa" traz este serviço: com ele, o Play Protect não deixa instalar pela internet. */
+        fun existe(c: Context) = try { c.packageManager.getServiceInfo(componente(c), 0); true } catch (_: PackageManager.NameNotFoundException) { false }
+
+        fun autorizado(c: Context) = existe(c) && (Settings.Secure.getString(c.contentResolver, "enabled_notification_listeners") ?: "")
             .split(":").any { it.startsWith(c.packageName + "/") }
 
         private val APPS = mapOf("whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
@@ -58,6 +62,7 @@ class Avisos : NotificationListenerService() {
 
         fun mensagens(c: Context, app: String, de: String): JSONObject {
             val s = eu ?: return Acoes.erro(if (autorizado(c)) "o Android ainda não ligou o acesso às notificações: abra a app Jarvis e tente outra vez"
+                else if (!existe(c)) "esta versão da app não lê as notificações do telemóvel"
                 else "falta dar o acesso às notificações: na app Jarvis, ⋮ › Voz e permissões › Notificações")
             val nome = Acoes.simples(app)
             val pacotes = APPS[nome]

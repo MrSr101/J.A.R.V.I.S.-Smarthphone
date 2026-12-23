@@ -80,6 +80,9 @@ class Acoes(private val c: Context) {
         else c.getSystemService(MediaSessionManager::class.java).getActiveSessions(Avisos.componente(c))
             .filter { it.packageName != c.packageName }
 
+    private val som = c.getSystemService(AudioManager::class.java)
+    private fun tecla(k: Int) { for (a in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) som.dispatchMediaKeyEvent(KeyEvent(a, k)) }
+
     private fun aTocar(m: MediaController) = m.playbackState?.state in listOf(PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING)
     private fun faixa(m: MediaController?): String {
         val d = m?.metadata ?: return ""
@@ -105,21 +108,29 @@ class Acoes(private val c: Context) {
         try { c.packageManager.getPackageInfo(pacote, 0) } catch (_: PackageManager.NameNotFoundException) {
             return erro((if (pacote == SPOTIFY) "o Spotify" else "o YouTube Music") + " não está instalado neste telemóvel")
         }
+        val favoritas = Regex("favorit|gostei|gosto").containsMatchIn(simples(oQue)) && pacote == SPOTIFY
+        val i = if (favoritas) Intent(Intent.ACTION_VIEW, Uri.parse("spotify:collection:tracks"))
+            else Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).putExtra(SearchManager.QUERY, oQue)
+                .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+        i.setPackage(pacote).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!Avisos.autorizado(c)) {            // sem ver os leitores: cala a anterior, pede, e confirma que voltou a haver som
+            if (!podeAbrir()) return erro(semAbrir)
+            if (som.isMusicActive) { tecla(KeyEvent.KEYCODE_MEDIA_PAUSE); esperar(3000) { if (som.isMusicActive) null else true } }
+            c.startActivity(i)
+            if (esperar(9000) { if (som.isMusicActive) true else null } == null) tecla(KeyEvent.KEYCODE_MEDIA_PLAY)
+            if (esperar(4000) { if (som.isMusicActive) true else null } == null)
+                return erro("abri a app de música com '$oQue', mas não ficou nada a tocar")
+            return feito(JSONObject().put("pedido", oQue).put("nota", "está música a tocar; o nome da faixa não consigo ver"))
+        }
         fun leitor() = leitores().firstOrNull { it.packageName == pacote }
         val antes = faixa(leitor())
-        val favoritas = Regex("favorit|gostei|gosto").containsMatchIn(simples(oQue)) && pacote == SPOTIFY
         var m = leitor()
         if (m != null) {                        // já está aberto, mesmo escondido: não precisa de aparecer
             if (favoritas) m.transportControls.playFromUri(Uri.parse("spotify:collection:tracks"), null)
             else m.transportControls.playFromSearch(oQue, null)
         } else {
             if (!podeAbrir()) return erro(semAbrir)
-            val i = if (favoritas) Intent(Intent.ACTION_VIEW, Uri.parse("spotify:collection:tracks"))
-                else Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).putExtra(SearchManager.QUERY, oQue)
-                    .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
-            c.startActivity(i.setPackage(pacote).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            if (!Avisos.autorizado(c)) return feito(JSONObject().put("confirmado", false).put("nota",
-                "pedi ao Spotify, mas sem o acesso às notificações não consigo ver se ficou a tocar (⋮ › Voz e permissões)"))
+            c.startActivity(i)
             m = esperar(9000) { leitor() } ?: return erro("abri a app de música, mas ela não respondeu")
             if (esperar(3500) { if (aTocar(m)) true else null } == null) {
                 if (favoritas) m.transportControls.playFromUri(Uri.parse("spotify:collection:tracks"), null)
@@ -136,7 +147,7 @@ class Acoes(private val c: Context) {
     private fun controlo(que: String): JSONObject {
         val m = leitores().let { l -> l.firstOrNull { aTocar(it) } ?: l.firstOrNull() }
         if (que.startsWith("o_que") || que.startsWith("o que"))
-            return if (m == null) erro("não vejo nenhuma música neste telemóvel")
+            return if (m == null) erro(if (Avisos.autorizado(c)) "não vejo nenhuma música neste telemóvel" else "nesta versão da app não consigo ver o nome da música")
                 else feito(JSONObject().put("faixa", faixa(m)).put("a_tocar", aTocar(m)))
         val tecla = when {
             que.startsWith("paus") || que.startsWith("par") -> KeyEvent.KEYCODE_MEDIA_PAUSE
@@ -151,10 +162,12 @@ class Acoes(private val c: Context) {
             KeyEvent.KEYCODE_MEDIA_PLAY -> m.transportControls.play()
             KeyEvent.KEYCODE_MEDIA_NEXT -> m.transportControls.skipToNext()
             else -> m.transportControls.skipToPrevious()
-        } else c.getSystemService(AudioManager::class.java).let { som ->
-            for (acao in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) som.dispatchMediaKeyEvent(KeyEvent(acao, tecla))
+        } else tecla(tecla)
+        if (m == null) {
+            val quer = tecla != KeyEvent.KEYCODE_MEDIA_PAUSE
+            val ficou = esperar(3000) { if (som.isMusicActive == quer) true else null } != null
+            return if (ficou) feito(JSONObject().put("a_tocar", quer)) else erro(if (quer) "não ficou nada a tocar" else "a música não parou")
         }
-        if (m == null) return feito(JSONObject().put("confirmado", false))
         val ok = esperar(3000) {
             when (tecla) {
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> if (!aTocar(m)) true else null

@@ -10,10 +10,16 @@ android {
         applicationId = "pt.jarvis.telemovel"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.0"
+        versionCode = 9
+        versionName = "2.1"
         // o emulador de testes é x86_64; os telemóveis são ARM
         ndk { abiFilters += if (project.hasProperty("emulador")) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a") }
+    }
+    // normal = a que se publica; completa = também lê as notificações do telemóvel (ver src/completa)
+    flavorDimensions += "acesso"
+    productFlavors {
+        create("normal") { dimension = "acesso"; isDefault = true }
+        create("completa") { dimension = "acesso" }
     }
     buildTypes {
         getByName("debug") { isMinifyEnabled = false }

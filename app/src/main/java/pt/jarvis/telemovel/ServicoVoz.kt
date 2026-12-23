@@ -228,7 +228,7 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
     override fun ligacao(ligado: Boolean, porque: String) {
         this.ligado = ligado
         this.porque = porque
-        if (ligado) pc.enviar(JSONObject().put("t", "ola").put("versao", 8).put("mensagens", Avisos.autorizado(this)))
+        if (ligado) pc.enviar(JSONObject().put("t", "ola").put("versao", 9).put("mensagens", Avisos.autorizado(this)))
         else { fala.parar(); ate = 0 }
         mudar(if (ligado) emEspera() else Estado.DESLIGADA, forcar = true)
     }
