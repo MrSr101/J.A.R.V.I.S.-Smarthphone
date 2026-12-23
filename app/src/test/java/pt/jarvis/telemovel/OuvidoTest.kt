@@ -67,4 +67,31 @@ class OuvidoTest {
         assertEquals(listOf(6, 7, 8), m.tirar(3).map { it[0].toInt() })
         assertTrue(m.tirar().isEmpty())
     }
+
+    @Test fun `ouve num telemovel com o micro baixo`() {
+        val sala = ruido(16000 * 6, 5, 4)
+        val baixo = fala(6.0, 160.0, 140.0, 2).let { a -> ShortArray(a.size) { k -> (a[k] + sala[k]).toShort() } }.blocos()
+        val surda = Voz()
+        assertTrue("a falha já não se repete aqui", baixo.count { surda.bloco(volume(it)) } < 20)
+        val g = Ganho()
+        val voz = Voz()
+        ruido(16000 * 3, 5, 9).blocos().forEach { voz.bloco(volume(it)); g.aprender(volume(it), true) }
+        assertEquals("aprendeu com o silêncio", 1.0, g.vezes, 0.0)
+        val ouvidos = baixo.count { b -> g.aprender(volume(b), true); voz.bloco(volume(g.subir(b))) }
+        assertTrue("só ouviu $ouvidos de 150", ouvidos > 125)
+        assertTrue("subiu ${g.vezes}", g.vezes in 3.0..12.0)
+        assertFalse("o silêncio passou a voz", ruido(16000 * 6, 5, 6).blocos().map { voz.bloco(volume(g.subir(it))) }.drop(30).any { it })
+    }
+
+    @Test fun `num telemovel normal fica tudo como estava`() {
+        val g = Ganho()
+        fala(4.0, 3000.0, 140.0, 2).blocos().forEach { g.aprender(volume(it), true) }
+        assertEquals(1.0, g.vezes, 0.0)
+        val tv = Ganho()
+        fala(4.0, 160.0, 140.0, 2).blocos().forEach { tv.aprender(volume(it), false) }
+        assertEquals("subiu a televisão", 1.0, tv.vezes, 0.0)
+        val enganado = Ganho(60.0)
+        fala(3.0, 3000.0, 140.0, 2).blocos().forEach { enganado.aprender(volume(it), false) }
+        assertEquals("não corrigiu", 1.0, enganado.vezes, 0.0)
+    }
 }

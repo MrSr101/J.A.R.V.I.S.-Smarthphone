@@ -64,6 +64,7 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
         /** O que se diz para a acordar: só "Jarvis" depois de ela aprender a voz do senhor. */
         fun chamada(c: Context) = if (java.io.File(c.filesDir, VOZ).exists()) "«Jarvis»" else "«Hey Jarvis»"
         const val VOZ = "minha_voz.bin"
+        const val A_LIGAR = "A ligar ao PC…"
 
         fun micro(c: Context) = c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
@@ -84,7 +85,7 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
 
     @Volatile var estado = Estado.DESLIGADA
         private set
-    @Volatile var porque = "A ligar ao PC…"
+    @Volatile var porque = A_LIGAR
         private set
     @Volatile private var ligado = false
     @Volatile private var pensar = 0L           // até quando mostrar "a pensar"
@@ -95,6 +96,18 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
     @Volatile private var minhaVoz: MinhaVoz? = null
     @Volatile private var pedirLicao: ((String) -> Unit)? = null
     @Volatile private var pararLicao = false
+    @Volatile private var porToque = false      // acordou por toque: o que vier a seguir é a voz dele
+    @Volatile private var trocar = false        // abrir o micro outra vez, pelo outro caminho
+
+    /** O teste do micro (ecrã "Voz e permissões") está à vista. */
+    @Volatile var aTestar = false
+    /** Volume de agora, já subido (0…1000 e tal), e se se percebe voz. */
+    @Volatile var nivel = 0.0
+        private set
+    @Volatile var ouveVoz = false
+        private set
+    @Volatile private var semMicro = false
+    @Volatile private var calado = false        // o Android está a dar silêncio em vez do micro
 
     private val modo get() = prefs.getString("modo", "toque") ?: "toque"
     private val agora get() = SystemClock.elapsedRealtime()
@@ -200,15 +213,33 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
 
     // ── tocar: cala, ouve ou volta a esperar ───────────────────────────────
     fun toque() {
-        if (!ligado) { pc.tentarJa(); return }
+        if (!ligado) { recado("Ainda não o oiço: $porque"); pc.tentarJa(); return }
         when {
             fala.aTocar -> cortar = true        // o fio do micro trata disto, para não perder o que ele disser
-            ate > agora -> { ate = 0; largarFoco() }
-            else -> acordar()
+            ate > agora -> { ate = 0; porToque = false; largarFoco() }
+            else -> { acordar(); porToque = true }
         }
     }
 
+    private fun recado(t: String) = ui.post { android.widget.Toast.makeText(this, t, android.widget.Toast.LENGTH_LONG).show() }
+
+    /** O que falta para a Jarvis o ouvir; "" = nada. */
+    fun falta(): String = when {
+        semMicro -> "Não consigo abrir o microfone: outra app está a usá-lo?"
+        calado -> "O Android está a calar o microfone. Feche a app que o está a usar, ou ligue \"Acesso ao microfone\" nas definições rápidas."
+        !ligado -> porque
+        else -> ""
+    }
+
+    /** O outro caminho do micro: em alguns telemóveis só um deles traz a voz com força. */
+    fun trocarMicro() {
+        prefs.edit().putBoolean("micro_simples", !prefs.getBoolean("micro_simples", false)).putFloat("voz_nivel", 0f)
+            .remove("micro_ok").apply()
+        trocar = true
+    }
+
     fun acordar() {
+        porToque = false
         acabarDepois = false
         ate = agora + CONVERSA_MS
         pedirFoco()
@@ -228,7 +259,7 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
     override fun ligacao(ligado: Boolean, porque: String) {
         this.ligado = ligado
         this.porque = porque
-        if (ligado) pc.enviar(JSONObject().put("t", "ola").put("versao", 9).put("mensagens", Avisos.autorizado(this)))
+        if (ligado) pc.enviar(JSONObject().put("t", "ola").put("versao", 10).put("mensagens", Avisos.autorizado(this)))
         else { fala.parar(); ate = 0 }
         mudar(if (ligado) emEspera() else Estado.DESLIGADA, forcar = true)
     }
@@ -243,7 +274,7 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
         when (d.optString("t")) {
             "parar" -> fala.parar()
             "estado" -> if (d.optString("estado") == "pensar") pensar = agora + 60_000 else pensar = 0
-            "aviso" -> { porque = d.optString("texto"); ui.post { android.widget.Toast.makeText(this, porque, android.widget.Toast.LENGTH_LONG).show() } }
+            "aviso" -> recado(d.optString("texto"))
             "pedido" -> trabalho.execute {
                 val acao = d.optString("acao")
                 val r = acoes.executar(acao, d.optJSONObject("args") ?: JSONObject())
@@ -267,7 +298,8 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
     @SuppressLint("MissingPermission")
     private fun abrirMicro(): AudioRecord? = try {
         val min = AudioRecord.getMinBufferSize(HZ, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+        AudioRecord.Builder().setAudioSource(
+            if (prefs.getBoolean("micro_simples", false)) MediaRecorder.AudioSource.VOICE_RECOGNITION else MediaRecorder.AudioSource.VOICE_COMMUNICATION)
             .setAudioFormat(AudioFormat.Builder().setSampleRate(HZ).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
             .setBufferSizeInBytes(maxOf(min, BLOCO * 2 * 10))
@@ -292,6 +324,12 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
         val voz = Voz()
         val interrupcao = Interrupcao()
         val memoria = Memoria(38)               // 1,5 s
+        var ganho = Ganho(prefs.getFloat("voz_nivel", 0f).toDouble())
+        var trocas = 0
+        var volta = 0
+        var faltava = ""
+        var provado = prefs.getBoolean("micro_ok", false)    // já o ouviu por este micro
+        var ouviuToque = false
         val bloco = ShortArray(BLOCO)
         val par = ShortArray(PalavraChave.BLOCO)
         var aEnsinar: ((String) -> Unit)? = null
@@ -307,8 +345,10 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
         fun calou() { if (aEnviar) { aEnviar = false; pc.enviar(JSONObject().put("t", "fim")) } }
 
         while (vivo) {
+            if (trocar) { trocar = false; micro?.release(); micro = null; ganho = Ganho(); provado = false }
             if (micro == null) {
                 micro = abrirMicro()
+                semMicro = micro == null
                 if (micro == null) { Thread.sleep(2000); continue }
             }
             val n = micro.read(bloco, 0, BLOCO)
@@ -317,8 +357,29 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
                 Thread.sleep(500)
                 continue
             }
-            val b = bloco.copyOf()
-            val v = volume(b)
+            val cru = volume(bloco)
+            val aTocar = fala.aTocar
+            if (!aTocar) ganho.aprender(cru, licao != null || aTestar || (porToque && ate > agora))
+            val b = ganho.subir(bloco)
+            val v = cru * ganho.vezes
+            nivel = v
+            val aFalar = !aTocar && voz.bloco(v)
+            ouveVoz = aFalar && voz.forte
+            if (aFalar && !provado && (porToque || aTestar || licao != null)) { provado = true; prefs.edit().putBoolean("micro_ok", true).apply() }
+            if (porToque && ligado && !aTocar) {
+                if (aFalar) ouviuToque = true
+                else if (ate <= agora) {        // tocou, e em 12 s não se ouviu nada
+                    if (!ouviuToque && !provado) { trocarMicro(); recado("Não o ouvi. Troquei de microfone: toque e fale outra vez.") }
+                    else if (!ouviuToque) recado("Não o ouvi. Veja o teste do micro em ⋮ › Voz e permissões.")
+                    porToque = false
+                    ouviuToque = false
+                }
+            }
+            if (++volta % 25 == 0) {            // de segundo a segundo
+                calado = Build.VERSION.SDK_INT >= 29 && micro.activeRecordingConfiguration?.isClientSilenced == true
+                if (ganho.nivel > 0) prefs.edit().putFloat("voz_nivel", ganho.nivel.toFloat()).apply()
+                if (falta() != faltava) { faltava = falta(); ui.post { aoMudar?.invoke() } }
+            }
             pedirLicao?.let { dizer ->
                 pedirLicao = null
                 calou()
@@ -326,6 +387,7 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
                 if (c == null) dizer("Este telemóvel não consegue reconhecer a palavra.")
                 else licao = Licao(c, { MinhaVoz.outras(assets.open("outras_vozes.bin").use { it.readBytes() }) }) { t -> ui.post { dizer(t) } }
                 aEnsinar = dizer
+                trocas = 0
             }
             licao?.let { l ->
                 if (pararLicao) { licao = null; chamar?.limpar() }
@@ -338,9 +400,16 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
                     mudar(estado, forcar = true)
                 }
             }
+            licao?.let { l ->
+                if (l.semVoz < 25 * 7 || l.semVoz % (25 * 7) != 0) return@let
+                if (falta().isNotEmpty() && (semMicro || calado)) ui.post { aEnsinar?.invoke(falta()) }
+                else if (trocas++ < 2) {
+                    trocarMicro()
+                    ui.post { aEnsinar?.invoke("Ainda não o oiço. Troquei de microfone: diga «Jarvis» outra vez, perto do telemóvel.") }
+                } else ui.post { aEnsinar?.invoke("Não me chega som nenhum. Experimente reiniciar o telemóvel, sem auscultadores Bluetooth ligados.") }
+            }
             if (licao != null) continue
             memoria.juntar(b)
-            val aTocar = fala.aTocar
             if (aTocar) {
                 if (!tocava) { tocava = true; interrupcao.recomecar(); calou(); mudar(Estado.FALAR) }
                 val porVoz = prefs.getBoolean("interromper", true) && interrupcao.bloco(v, fala.aSoar(), voz.silencio)
@@ -363,7 +432,6 @@ class ServicoVoz : Service(), LigacaoPC.Ouvinte {
                 if (ate == 0L || modo == "sempre") largarFoco()
             }
             if (!ligado) { aEnviar = false; continue }
-            val aFalar = voz.bloco(v)
             val espera = emEspera()
             val acordada = ate > agora
             if (acordada && (aFalar || pensar > agora)) ate = agora + CONVERSA_MS

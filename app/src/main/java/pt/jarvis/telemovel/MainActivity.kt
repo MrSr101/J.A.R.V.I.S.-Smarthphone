@@ -132,6 +132,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         Acoes.appVisivel = false
         ServicoVoz.aoMudar = null
+        ServicoVoz.eu?.aTestar = false
         super.onPause()
     }
 
@@ -153,20 +154,86 @@ class MainActivity : Activity() {
         else { prefs.edit().putBoolean("voz_ligada", true).apply(); ligarVoz(ServicoVoz.ACORDAR) }
     }
 
-    private val modos = listOf("hey" to "👂  Só quando a chamo pelo nome", "sempre" to "🔁  Sempre a ouvir, como no PC",
-        "toque" to "✋  Só quando toco")
+    private val modos = listOf("sempre" to "🔁  Sempre a ouvir, como no PC", "hey" to "👂  Só quando a chamo pelo nome",
+        "toque" to "✋  Só quando toco no 🎤")
 
+    /** Uma lista com nomes: a trocar de símbolo em símbolo ficava-se em "só quando toco" sem dar por isso. */
     private fun trocarModo() {
         val i = modos.indexOfFirst { it.first == prefs.getString("modo", "") }
         if (i < 0) { mostrarPreparar(); return }
-        val novo = modos[(i + 1) % modos.size]
-        prefs.edit().putString("modo", novo.first).apply()
-        android.widget.Toast.makeText(this, novo.second, android.widget.Toast.LENGTH_SHORT).show()
-        pintarVoz()
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle("Quando é que a Jarvis o ouve?")
+            .setSingleChoiceItems(modos.map { it.second }.toTypedArray(), i) { janela, k ->
+                janela.dismiss()
+                escolherModo(modos[k].first)
+                pintarVoz()
+            }.setNegativeButton("Cancelar", null).show()
     }
+
+    private fun escolherModo(m: String) {
+        prefs.edit().putString("modo", m).putBoolean("voz_ligada", true).apply()
+        // sem a lição só acorda com "Hey Jarvis" à inglesa: ensina-se logo
+        querLicao = m == "hey" && ServicoVoz.chamada(this).contains("Hey")
+        if (!temMicro()) { pedir(Manifest.permission.RECORD_AUDIO); return }
+        ligarVoz(null)
+        if (querLicao) { querLicao = false; ensinar() }
+    }
+
+    private var faixa: TextView? = null
+    private var querLicao = false
 
     private fun pintarVoz() {
         web?.evaluateJavascript("window.pintarVozApp && pintarVozApp()", null)
+        val falta = when {
+            !emparelhado() || !prefs.getBoolean("preparado", false) -> ""
+            prefs.getString("modo", "").isNullOrEmpty() || !temMicro() -> "a voz está desligada."
+            else -> ServicoVoz.eu?.falta()?.takeIf { it != ServicoVoz.A_LIGAR } ?: ""
+        }
+        faixa?.apply {
+            text = "🎤  Não o oiço: $falta\nToque para ver."
+            visibility = if (falta.isEmpty()) View.GONE else View.VISIBLE
+        }
+    }
+
+    /** Espera que a voz esteja ligada (demora um instante) e faz. */
+    private fun comVoz(tentativas: Int = 40, fazer: (ServicoVoz) -> Unit) {
+        val s = ServicoVoz.eu
+        if (s != null) { fazer(s); return }
+        if (tentativas == 40) { prefs.edit().putBoolean("voz_ligada", true).apply(); ligarVoz(null) }
+        if (tentativas > 0) ui.postDelayed({ comVoz(tentativas - 1, fazer) }, 150)
+    }
+
+    /** Barra que mexe quando ele fala e, se não mexer, o que falta. Vive enquanto este ecrã estiver à vista. */
+    private fun testeDoMicro(col: LinearLayout, aVista: () -> Boolean) {
+        val barra = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; minimumHeight = 40 }
+        val diz = texto("", 15f)
+        col.addView(barra)
+        col.addView(diz)
+        var ouviu = 0L
+        val passo = object : Runnable {
+            override fun run() {
+                if (!aVista()) return
+                val s = ServicoVoz.eu
+                s?.aTestar = true
+                val agora = android.os.SystemClock.elapsedRealtime()
+                if (s?.ouveVoz == true) ouviu = agora
+                barra.progress = if (s == null) 0 else (37 * kotlin.math.log10(maxOf(s.nivel, 10.0) / 10)).toInt()
+                val falta = s?.falta() ?: ""
+                val sim = ouviu > 0 && agora - ouviu < 2000
+                diz.text = when {
+                    !temMicro() -> "Falta a permissão do microfone, aqui em baixo."
+                    s == null -> "Escolha aqui em cima como quer ser ouvido."
+                    falta.isNotEmpty() -> (if (sim) "O micro ouve-o, mas: " else "") + falta
+                    sim -> "✅  Estou a ouvi-lo."
+                    else -> "Fale agora: a barra tem de mexer."
+                }
+                ui.postDelayed(this, 120)
+            }
+        }
+        ui.postDelayed(passo, 120)
+        col.addView(botao("Falo e a barra não mexe: trocar de microfone") {
+            comVoz { it.trocarMicro() }
+            android.widget.Toast.makeText(this, "Troquei. Fale outra vez.", android.widget.Toast.LENGTH_SHORT).show()
+        }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
     }
 
     /** O que a Jarvis precisa para trabalhar neste telemóvel: diz o que falta e leva lá num toque. */
@@ -185,16 +252,18 @@ class MainActivity : Activity() {
         titulo("1. Quando é que a Jarvis o ouve?")
         val atual = prefs.getString("modo", "")
         for ((m, nome) in modos) col.addView(botao((if (m == atual) "🔵  " else "⚪  ") + nome.substring(nome.indexOf(' ')).trim()) {
-            prefs.edit().putString("modo", m).putBoolean("voz_ligada", true).apply()
-            ligarVoz(null)
+            escolherModo(m)
             mostrarPreparar()
         }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
-        if (ServicoVoz.eu != null) {
+        if (temMicro() && !atual.isNullOrEmpty()) {
             col.addView(botao("🎓  Ensinar-lhe a minha voz") { ensinar() }.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL })
             col.addView(texto(if (ServicoVoz.chamada(this).contains("Hey")) "Demora 30 segundos. Sem isto tem de dizer «Hey Jarvis», à inglesa."
                 else "Feito: basta dizer «Jarvis». Pode repetir se ela falhar.", 13f, cinza).apply { setPadding(12, 0, 0, 16) })
         }
-        titulo("2. O que pode fazer")
+        titulo("2. Ela ouve-o?")
+        var ecra: ScrollView? = null
+        testeDoMicro(col) { ecra != null && preparar === ecra && Acoes.appVisivel }
+        titulo("3. O que pode fazer")
         linha(temMicro(), "Microfone", "Para o ouvir.") { pedir(Manifest.permission.RECORD_AUDIO) }
         if (Build.VERSION.SDK_INT >= 33) linha(tem(Manifest.permission.POST_NOTIFICATIONS), "Mostrar a notificação da Jarvis",
             "Para ver quando ela está a ouvir e a calar ou desligar sem abrir a app.") { pedir(Manifest.permission.POST_NOTIFICATIONS) }
@@ -209,7 +278,7 @@ class MainActivity : Activity() {
         linha(tem(Manifest.permission.WRITE_CALENDAR), "Calendário", "Para adicionar e ver eventos.") {
             pedir(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR) }
         if (!Avisos.existe(this)) col.addView(texto("WhatsApp: a Jarvis vê as mensagens no WhatsApp do PC.", 13f, cinza).apply { setPadding(12, 8, 0, 16) })
-        titulo("3. Opções")
+        titulo("4. Opções")
         fun opcao(chave: String, nome: String) {
             val sim = prefs.getBoolean(chave, true)
             col.addView(botao((if (sim) "🔵  " else "⚪  ") + nome) {
@@ -224,6 +293,7 @@ class MainActivity : Activity() {
             abrirDefinicao(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName") })
         col.addView(botao("PRONTO") {
             preparar = null
+            ServicoVoz.eu?.aTestar = false
             prefs.edit().putBoolean("preparado", true).apply()
             val url = prefs.getString("url", null)
             if (url.isNullOrBlank()) mostrarInicio() else mostrarJarvis(url, url)
@@ -233,6 +303,7 @@ class MainActivity : Activity() {
         val rolar = ScrollView(this).apply { setBackgroundColor(Color.parseColor("#07101C")); addView(col) }
         web?.destroy()
         web = null
+        ecra = rolar
         preparar = rolar
         setContentView(rolar)
         margens(rolar)
@@ -240,8 +311,7 @@ class MainActivity : Activity() {
     }
 
     /** Lição de 30 s: 5 vezes "Jarvis" e uma frase. Fica tudo neste telemóvel. */
-    private fun ensinar() {
-        val s = ServicoVoz.eu ?: return
+    private fun ensinar() = comVoz { s ->
         val janela = android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert).setTitle("Ensinar a minha voz")
             .setMessage("Num sítio calmo…").setNegativeButton("Cancelar", null).setOnDismissListener { s.pararDeEnsinar() }.create()
         janela.setCanceledOnTouchOutside(false)
@@ -299,7 +369,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(code, perms, res)
-        if (code == 8) { ligarVoz(null); if (preparar != null) mostrarPreparar(); return }
+        if (code == 8) { ligarVoz(null); if (querLicao && temMicro()) { querLicao = false; ensinar() }; if (preparar != null) mostrarPreparar(); return }
         val p = pedidoMicro ?: return
         pedidoMicro = null
         if (temMicro()) p.grant(p.resources) else p.deny()
@@ -578,8 +648,17 @@ class MainActivity : Activity() {
         raiz.addView(menu, FrameLayout.LayoutParams(110, 110, Gravity.BOTTOM or Gravity.START).apply {
             bottomMargin = 190
         })
+        faixa = texto("", 14f, Color.parseColor("#07101C")).apply {
+            setBackgroundColor(Color.parseColor("#FFB300"))
+            gravity = Gravity.CENTER
+            setPadding(24, 18, 24, 18)
+            visibility = View.GONE
+            setOnClickListener { mostrarPreparar() }
+        }
+        raiz.addView(faixa, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
         setContentView(raiz)
         margens(raiz)
+        pintarVoz()
         if (abrir != base) w.loadUrl(abrir)                // QR acabado de ler: entra já
         else Thread {                                       // v1.5: escolhe o caminho que responde já
             var achado = -1
@@ -661,7 +740,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         val w = web
         val url = prefs.getString("url", null)
-        if (preparar != null && !url.isNullOrBlank()) { preparar = null; mostrarJarvis(url, url) }
+        if (preparar != null && !url.isNullOrBlank()) { preparar = null; ServicoVoz.eu?.aTestar = false; mostrarJarvis(url, url) }
         else if (w != null && w.canGoBack()) w.goBack() else super.onBackPressed()
     }
 

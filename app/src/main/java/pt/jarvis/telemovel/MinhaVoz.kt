@@ -87,6 +87,9 @@ class Licao(private val chamar: PalavraChave, private val outras: () -> List<Flo
     private var falou = 0
     private var calado = 0
     private var ditas = 0
+    /** Há quanto tempo (blocos de 40 ms) se espera pela primeira palavra sem ouvir nada. */
+    var semVoz = 0
+        private set
 
     init { chamar.limpar(); dizer("Diga «Jarvis».  (1 de $VEZES)") }
 
@@ -99,7 +102,8 @@ class Licao(private val chamar: PalavraChave, private val outras: () -> List<Flo
         if (volumes.size % 2 == 0) { chamar.ouvir(par); janelas.add(chamar.ultimos()) }
         val fala = voz.bloco(v)
         if (fala) { falou++; calado = 0; return ditas == VEZES && falou > 25 * 20 && acabar() }
-        if (falou == 0) return false
+        if (falou == 0) { if (ditas == 0) semVoz++; return false }
+        semVoz = 0
         if (ditas < VEZES) palavra()
         else if (falou > 25 * 5) return acabar()          // as pausas nas vírgulas não estragam a leitura
         else if (++calado == 25 * 4) dizer("Continue a ler:\n\n«$FRASE»")

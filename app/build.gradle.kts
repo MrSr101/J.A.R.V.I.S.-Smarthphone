@@ -10,8 +10,8 @@ android {
         applicationId = "pt.jarvis.telemovel"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "2.1"
+        versionCode = 10
+        versionName = "2.2"
         // o emulador de testes é x86_64; os telemóveis são ARM
         ndk { abiFilters += if (project.hasProperty("emulador")) listOf("x86_64") else listOf("arm64-v8a", "armeabi-v7a") }
     }
